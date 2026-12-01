@@ -559,4 +559,98 @@ describe('InfiniteQueryBehavior', () => {
 
     unsubscribe()
   })
+
+  it('should preserve page order and pageParams when getNextPageParam depends on fetched content', async () => {
+    const key = createKey()
+
+    const queryFn = vi
+      .fn<QueryFunction<{ cursor: number }, QueryKey, number>>()
+      .mockImplementation(({ pageParam }) => {
+        return Promise.resolve({ cursor: pageParam + 10 })
+      })
+
+    queryClient.setQueryData(key, {
+      pages: [{ cursor: 1 }, { cursor: 2 }, { cursor: 3 }],
+      pageParams: [0, 1, 2],
+    })
+
+    const observer = new InfiniteQueryObserver(queryClient, {
+      queryKey: key,
+      queryFn,
+      initialPageParam: 0,
+      getNextPageParam: (lastPage) => lastPage.cursor,
+      staleTime: 0,
+    })
+
+    let observerResult:
+      | InfiniteQueryObserverResult<
+          InfiniteData<{ cursor: number }, number>,
+          Error
+        >
+      | undefined
+
+    const unsubscribe = observer.subscribe((result) => {
+      observerResult = result
+    })
+
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(observerResult?.data?.pages).toHaveLength(3)
+    expect(observerResult?.data?.pageParams).toStrictEqual([0, 1, 2])
+    expect(queryFn.mock.calls[0]?.[0]?.pageParam).toBe(0)
+    expect(queryFn.mock.calls[1]?.[0]?.pageParam).toBe(1)
+    expect(queryFn.mock.calls[2]?.[0]?.pageParam).toBe(2)
+
+    unsubscribe()
+  })
+
+  it('should preserve background fetchNextPage results during refetch after remount', async () => {
+    const key = createKey()
+
+    const queryFn = vi
+      .fn<QueryFunction<string, QueryKey, number>>()
+      .mockImplementation(({ pageParam }) => {
+        return Promise.resolve(`page-${pageParam}`)
+      })
+
+    queryClient.setQueryData(key, {
+      pages: ['page-0', 'page-1', 'page-2'],
+      pageParams: [0, 1, 2],
+    })
+
+    queryClient.setQueryData(key, {
+      pages: ['page-0', 'page-1', 'page-2', 'page-3'],
+      pageParams: [0, 1, 2, 3],
+    })
+
+    const observer = new InfiniteQueryObserver(queryClient, {
+      queryKey: key,
+      queryFn,
+      initialPageParam: 0,
+      getNextPageParam: (lastPage) => {
+        const num = parseInt(String(lastPage).split('-')[1]!)
+        return num + 1
+      },
+      staleTime: 0,
+    })
+
+    let observerResult:
+      | InfiniteQueryObserverResult<InfiniteData<string, number>, Error>
+      | undefined
+
+    const unsubscribe = observer.subscribe((result) => {
+      observerResult = result
+    })
+
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(observerResult?.data?.pages).toStrictEqual([
+      'page-0', 'page-1', 'page-2', 'page-3',
+    ])
+    expect(observerResult?.data?.pageParams).toStrictEqual([0, 1, 2, 3])
+    expect(queryFn).toHaveBeenCalledTimes(4)
+
+    unsubscribe()
+  })
+
 })

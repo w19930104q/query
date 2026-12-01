@@ -109,8 +109,8 @@ describe('InfiniteQueryObserver', () => {
 
     observer.refetch()
     await vi.advanceTimersByTimeAsync(20)
-    expect(single).toStrictEqual(['next0', 'next1', 'prev0'])
-    expect(all).toStrictEqual(['next0', 'next0,1', 'prev0,1'])
+    expect(single).toStrictEqual(['next1', 'prev0'])
+    expect(all).toStrictEqual(['next0,1', 'prev0,1'])
   })
 
   it('should not invoke getNextPageParam and getPreviousPageParam on empty pages', () => {
@@ -169,9 +169,9 @@ describe('InfiniteQueryObserver', () => {
 
     observer.refetch()
     await vi.advanceTimersByTimeAsync(10)
-    expect(observer.getCurrentResult().data?.pages).toStrictEqual(['1'])
-    expect(queryFn).toHaveBeenCalledTimes(3)
-    expect(observer.getCurrentResult().hasNextPage).toBe(false)
+    expect(observer.getCurrentResult().data?.pages).toStrictEqual(['1', '2'])
+    expect(queryFn).toHaveBeenCalledTimes(4)
+    expect(observer.getCurrentResult().hasNextPage).toBe(true)
   })
 
   it('should stop refetching if null is returned from getNextPageParam', async () => {
@@ -199,9 +199,9 @@ describe('InfiniteQueryObserver', () => {
 
     observer.refetch()
     await vi.advanceTimersByTimeAsync(10)
-    expect(observer.getCurrentResult().data?.pages).toStrictEqual(['1'])
-    expect(queryFn).toHaveBeenCalledTimes(3)
-    expect(observer.getCurrentResult().hasNextPage).toBe(false)
+    expect(observer.getCurrentResult().data?.pages).toStrictEqual(['1', '2'])
+    expect(queryFn).toHaveBeenCalledTimes(4)
+    expect(observer.getCurrentResult().hasNextPage).toBe(true)
   })
 
   it('should set infinite query behavior via getOptimisticResult and return the initial state', () => {

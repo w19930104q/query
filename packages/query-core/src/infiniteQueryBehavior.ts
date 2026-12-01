@@ -109,7 +109,9 @@ export function infiniteQueryBehavior<TQueryFnData, TError, TData, TPageParam>(
                 ? oldPageParams[0] === undefined
                   ? options.initialPageParam
                   : oldPageParams[0]
-                : getNextPageParam(options, result)
+                : currentPage < oldPageParams.length
+                  ? oldPageParams[currentPage]
+                  : getNextPageParam(options, result)
             if (currentPage > 0 && param == null) {
               break
             }
