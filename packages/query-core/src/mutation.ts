@@ -232,7 +232,10 @@ export class Mutation<
   protected override optionalRemove() {
     if (!this.#observers.length) {
       if (this.state.status === 'pending') {
-        this.scheduleGc()
+        // When pending, do not reschedule GC — the mutation's own
+        // lifecycle will trigger GC via #dispatch once it settles.
+        // Rescheduling here creates an unnecessary polling loop that
+        // can interfere with timely cleanup after settlement.
       } else {
         this.#mutationCache.remove(this)
       }
@@ -525,6 +528,17 @@ export class Mutation<
       }
     }
     this.state = reducer(this.state)
+
+    // When the mutation settles (no longer pending) and there are no
+    // observers, schedule GC so the mutation is eventually removed
+    // from the cache. This replaces the previous polling approach
+    // in optionalRemove().
+    if (
+      this.state.status !== 'pending' &&
+      !this.#observers.length
+    ) {
+      this.scheduleGc()
+    }
 
     notifyManager.batch(() => {
       this.#observers.forEach((observer) => {
