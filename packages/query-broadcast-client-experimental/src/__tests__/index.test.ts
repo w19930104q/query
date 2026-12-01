@@ -43,6 +43,7 @@ describe('broadcastQueryClient', () => {
     queryClient = new QueryClient()
     queryCache = queryClient.getQueryCache()
     mockPostMessage.mockResolvedValue(undefined)
+    mockPostMessage.mockClear()
     mockClose.mockReset()
   })
 
@@ -118,12 +119,15 @@ describe('broadcastQueryClient', () => {
         throw new Error('boom from an unrelated cache listener')
       })
 
+      // Use version 99 so it passes the local version check (local is at ~1).
       expect(() => {
         lastCreatedChannel.onmessage?.({
           type: 'updated',
           queryHash: existingQuery.queryHash,
           queryKey: existingKey,
           state: { data: 2 },
+          instanceId: 77,
+          version: 99,
         })
       }).toThrow('boom')
 
@@ -189,6 +193,293 @@ describe('broadcastQueryClient', () => {
       expect(queryClient.getQueryData(existingKey)).toStrictEqual({
         value: 'from other tab',
       })
+    })
+  })
+
+  describe('echo suppression', () => {
+    it('should ignore updated messages from its own instanceId', () => {
+      const key = createKey()
+
+      broadcastQueryClient({
+        queryClient,
+        broadcastChannel: 'test_channel',
+      })
+
+      // Perform a local update to establish a known state.
+      queryClient.setQueryData(key, 'local')
+      const query = queryCache.find({ queryKey: key })!
+
+      // Extract the instanceId from the outgoing updated postMessage call.
+      const updatedCall = mockPostMessage.mock.calls.find(
+        (call) =>
+          (call[0] as any).type === 'updated' &&
+          (call[0] as any).queryHash === query.queryHash,
+      )
+      expect(updatedCall).toBeDefined()
+      const ownInstanceId = (updatedCall![0] as any).instanceId
+      expect(typeof ownInstanceId).toBe('number')
+
+      mockPostMessage.mockClear()
+
+      // Simulate receiving our own echo — should be silently ignored.
+      lastCreatedChannel.onmessage?.({
+        type: 'updated',
+        queryHash: query.queryHash,
+        queryKey: key,
+        state: { data: 'stale-echo' },
+        instanceId: ownInstanceId,
+        version: 1,
+      })
+
+      // The local data must remain unchanged (echo was ignored).
+      expect(queryClient.getQueryData(key)).toBe('local')
+    })
+
+    it('should not suppress messages from a different instanceId', () => {
+      const key = createKey()
+
+      broadcastQueryClient({
+        queryClient,
+        broadcastChannel: 'test_channel',
+      })
+
+      queryClient.setQueryData(key, 'local')
+      const query = queryCache.find({ queryKey: key })!
+
+      // Use an instanceId that is clearly not ours.
+      lastCreatedChannel.onmessage?.({
+        type: 'updated',
+        queryHash: query.queryHash,
+        queryKey: key,
+        state: { data: 'from-other-tab' },
+        instanceId: 99999,
+        version: 10,
+      })
+
+      expect(queryClient.getQueryData(key)).toBe('from-other-tab')
+    })
+  })
+
+  describe('version arbitration', () => {
+    it('should only apply an updated message when its version is newer', () => {
+      const key = createKey()
+
+      broadcastQueryClient({
+        queryClient,
+        broadcastChannel: 'test_channel',
+      })
+
+      queryClient.setQueryData(key, 'v1')
+      const query = queryCache.find({ queryKey: key })!
+
+      // Simulate receiving v2 from another tab.
+      lastCreatedChannel.onmessage?.({
+        type: 'updated',
+        queryHash: query.queryHash,
+        queryKey: key,
+        state: { data: 'v2' },
+        instanceId: 42,
+        version: 2,
+      })
+      expect(queryClient.getQueryData(key)).toBe('v2')
+
+      // Simulate receiving an older version (v1) — must be ignored.
+      lastCreatedChannel.onmessage?.({
+        type: 'updated',
+        queryHash: query.queryHash,
+        queryKey: key,
+        state: { data: 'stale-v1' },
+        instanceId: 42,
+        version: 1,
+      })
+      expect(queryClient.getQueryData(key)).toBe('v2')
+
+      // Simulate receiving the same version — must be ignored.
+      lastCreatedChannel.onmessage?.({
+        type: 'updated',
+        queryHash: query.queryHash,
+        queryKey: key,
+        state: { data: 'duplicate-v2' },
+        instanceId: 42,
+        version: 2,
+      })
+      expect(queryClient.getQueryData(key)).toBe('v2')
+    })
+
+    it('should apply messages without a version for backward compatibility', () => {
+      const key = createKey()
+
+      broadcastQueryClient({
+        queryClient,
+        broadcastChannel: 'test_channel',
+      })
+
+      // Establish a local version by making a local update.
+      queryClient.setQueryData(key, 'local-v1')
+      const query = queryCache.find({ queryKey: key })!
+
+      // Simulate a message from an older client that doesn't include
+      // instanceId or version — should still be applied.
+      lastCreatedChannel.onmessage?.({
+        type: 'updated',
+        queryHash: query.queryHash,
+        queryKey: key,
+        state: { data: 'from-old-client' },
+      })
+      expect(queryClient.getQueryData(key)).toBe('from-old-client')
+    })
+
+    it('should converge to the latest version across two separate query clients', () => {
+      const key = createKey()
+
+      // Simulate Tab A: set up its broadcast client and make a local update.
+      const clientA = new QueryClient()
+      const postCallsA: Array<any> = []
+      const postA = vi.fn<BroadcastChannel['postMessage']>().mockImplementation((msg: any) => {
+        postCallsA.push(msg)
+        return Promise.resolve()
+      })
+      const closeA = vi.fn<BroadcastChannel['close']>()
+      let channelAOnmessage: ((action: any) => void) | null = null
+
+      // Override lastCreatedChannel capture for Tab A.
+      const origMockPostMessage = mockPostMessage
+      // Swap mockPostMessage to postA for Tab A's construction.
+      vi.mocked(mockPostMessage).mockImplementation(postA.getMockImplementation()!)
+      broadcastQueryClient({
+        queryClient: clientA,
+        broadcastChannel: 'convergence_test',
+      })
+      channelAOnmessage = lastCreatedChannel.onmessage
+
+      // Tab A sets data.
+      clientA.setQueryData(key, 'a1')
+
+      // Now simulate Tab B with its own postMessage capture.
+      const postCallsB: Array<any> = []
+      const postB = vi.fn<BroadcastChannel['postMessage']>().mockImplementation((msg: any) => {
+        postCallsB.push(msg)
+        return Promise.resolve()
+      })
+      vi.mocked(mockPostMessage).mockImplementation(postB.getMockImplementation()!)
+
+      const clientB = new QueryClient()
+      broadcastQueryClient({
+        queryClient: clientB,
+        broadcastChannel: 'convergence_test',
+      })
+      const channelBOnmessage = lastCreatedChannel.onmessage
+
+      // Deliver Tab A's message to Tab B.
+      const aMsg = postCallsA.find((m) => m.type === 'updated' && m.queryKey === key)
+      expect(aMsg).toBeDefined()
+      channelBOnmessage?.(aMsg)
+      expect(clientB.getQueryData(key)).toBe('a1')
+
+      // Tab B makes its own update (must have a higher version than Tab A's).
+      clientB.setQueryData(key, 'b1')
+      const bMsg = postCallsB.find((m) => m.type === 'updated' && m.queryKey === key)
+      expect(bMsg).toBeDefined()
+      expect(bMsg.version).toBeGreaterThan(aMsg.version)
+
+      // Deliver Tab B's message back to Tab A.
+      channelAOnmessage?.(bMsg)
+      expect(clientA.getQueryData(key)).toBe('b1')
+
+      // Both have converged.
+      expect(clientA.getQueryData(key)).toBe('b1')
+      expect(clientB.getQueryData(key)).toBe('b1')
+    })
+  })
+
+  describe('version tracking on outgoing broadcasts', () => {
+    it('should include instanceId and version in updated messages', () => {
+      const key = createKey()
+
+      broadcastQueryClient({
+        queryClient,
+        broadcastChannel: 'test_channel',
+      })
+
+      queryClient.setQueryData(key, 'value')
+
+      const postCall = mockPostMessage.mock.calls.find(
+        (call) =>
+          (call[0] as any).type === 'updated' &&
+          (call[0] as any).queryKey === key,
+      )
+      expect(postCall).toBeDefined()
+      const msg = postCall![0] as any
+      expect(typeof msg.instanceId).toBe('number')
+      expect(typeof msg.version).toBe('number')
+      expect(msg.version).toBeGreaterThan(0)
+    })
+
+    it('should increment version on each local update of the same query', () => {
+      const key = createKey()
+
+      broadcastQueryClient({
+        queryClient,
+        broadcastChannel: 'test_channel',
+      })
+
+      queryClient.setQueryData(key, 'first')
+      queryClient.setQueryData(key, 'second')
+
+      const postCalls = mockPostMessage.mock.calls
+        .filter(
+          (call) =>
+            (call[0] as any).type === 'updated' &&
+            (call[0] as any).queryKey === key,
+        )
+        .map((call) => (call[0] as any).version)
+
+      expect(postCalls).toHaveLength(2)
+      expect(postCalls[0]).toBe(1)
+      expect(postCalls[1]).toBe(2)
+    })
+
+    it('should clear version tracking when a query is removed so a fresh update is accepted', () => {
+      const key = createKey()
+
+      broadcastQueryClient({
+        queryClient,
+        broadcastChannel: 'test_channel',
+      })
+
+      queryClient.setQueryData(key, 'initial')
+      const query = queryCache.find({ queryKey: key })!
+
+      // Confirm an updated broadcast was sent.
+      const postCall = mockPostMessage.mock.calls.find(
+        (call) =>
+          (call[0] as any).type === 'updated' &&
+          (call[0] as any).queryKey === key,
+      )
+      expect(postCall).toBeDefined()
+
+      // Simulate receiving a removal broadcast — version tracking is cleared.
+      lastCreatedChannel.onmessage?.({
+        type: 'removed',
+        queryHash: query.queryHash,
+        queryKey: key,
+      })
+
+      // Re-populate the query locally.
+      mockPostMessage.mockClear()
+      queryClient.setQueryData(key, 'after-removal')
+
+      // Another tab sends an update with version 2, which is higher than
+      // our freshly-reset local counter (which started over at 1).
+      lastCreatedChannel.onmessage?.({
+        type: 'updated',
+        queryHash: query.queryHash,
+        queryKey: key,
+        state: { data: 'from-other-tab' },
+        instanceId: 77,
+        version: 2,
+      })
+      expect(queryClient.getQueryData(key)).toBe('from-other-tab')
     })
   })
 

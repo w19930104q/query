@@ -2,6 +2,8 @@ import { BroadcastChannel } from 'broadcast-channel'
 import type { QueryClient, QueryKey } from '@tanstack/query-core'
 import type { BroadcastChannelOptions } from 'broadcast-channel'
 
+let nextInstanceId = 0
+
 /**
  * Metadata describing a broadcast that failed to be delivered to other tabs.
  * Passed to {@link BroadcastQueryClientOptions.onBroadcastError} so callers
@@ -23,7 +25,7 @@ export interface BroadcastErrorEvent {
 }
 
 type BroadcastMessage =
-  | { type: 'updated'; queryHash: string; queryKey: QueryKey; state: unknown }
+  | { type: 'updated'; queryHash: string; queryKey: QueryKey; state: unknown; instanceId: number; version: number }
   | { type: 'removed'; queryHash: string; queryKey: QueryKey }
   | { type: 'added'; queryHash: string; queryKey: QueryKey; state: unknown }
 
@@ -59,6 +61,14 @@ interface BroadcastQueryClientOptions {
  * Syncs a client's query cache with the caches of other tabs and windows through a
  * `BroadcastChannel`: added queries, successful updates, and removals of queries that have
  * observers are broadcast, and those received from other tabs are applied.
+ *
+ * Each broadcast carries an `instanceId` (unique per `broadcastQueryClient` call) and a
+ * per-query `version` counter. Receivers skip messages from their own `instanceId`
+ * (echo suppression) and only apply an `updated` message when its version is strictly
+ * newer than the highest version already seen for that query hash (version arbitration).
+ * This prevents two tabs from overwriting each other in a ping-pong loop and ensures
+ * both sides converge to the latest update.
+ *
  * @param options - The `queryClient` to sync, the `broadcastChannel` name, the channel `options`,
  * and the `onBroadcastError` callback.
  * @returns A function that stops syncing and closes the channel.
@@ -83,6 +93,9 @@ export function broadcastQueryClient({
       transaction = false
     }
   }
+
+  const instanceId = nextInstanceId++
+  const versionMap = new Map<string, number>()
 
   const channel = new BroadcastChannel(broadcastChannel, {
     webWorkerSupport: false,
@@ -126,6 +139,13 @@ export function broadcastQueryClient({
     })
   }
 
+  const nextVersion = (queryHash: string): number => {
+    const current = versionMap.get(queryHash) ?? 0
+    const next = current + 1
+    versionMap.set(queryHash, next)
+    return next
+  }
+
   const unsubscribe = queryCache.subscribe((queryEvent) => {
     if (transaction) {
       return
@@ -136,15 +156,19 @@ export function broadcastQueryClient({
     } = queryEvent
 
     if (queryEvent.type === 'updated' && queryEvent.action.type === 'success') {
+      const version = nextVersion(queryHash)
       safePost({
         type: 'updated',
         queryHash,
         queryKey,
         state,
+        instanceId,
+        version,
       })
     }
 
     if (queryEvent.type === 'removed' && observers.length > 0) {
+      versionMap.delete(queryHash)
       safePost({
         type: 'removed',
         queryHash,
@@ -168,13 +192,36 @@ export function broadcastQueryClient({
     }
 
     tx(() => {
-      const { type, queryHash, queryKey, state } = action
+      const incomingMsg = action as BroadcastMessage & { instanceId?: number; version?: number }
+      const { type, queryHash, queryKey, state } = incomingMsg
 
       const query = queryCache.get(queryHash)
 
       if (type === 'updated') {
+        const incomingVersion = incomingMsg.version ?? 0
+        const incomingInstanceId = incomingMsg.instanceId
+
+        // Ignore echoes of our own broadcasts.
+        if (incomingInstanceId === instanceId) {
+          return
+        }
+
+        // When the message carries a version (new clients), only apply if
+        // it is strictly newer than what we have already seen or produced.
+        // Messages without a version (old clients) are applied unconditionally
+        // for backward compatibility.
+        if (incomingVersion > 0) {
+          const localVersion = versionMap.get(queryHash) ?? 0
+          if (incomingVersion <= localVersion) {
+            return
+          }
+        }
+
         if (query) {
           query.setState(state)
+          if (incomingVersion > 0) {
+            versionMap.set(queryHash, incomingVersion)
+          }
           return
         }
 
@@ -186,7 +233,11 @@ export function broadcastQueryClient({
           },
           state,
         )
+        if (incomingVersion > 0) {
+          versionMap.set(queryHash, incomingVersion)
+        }
       } else if (type === 'removed') {
+        versionMap.delete(queryHash)
         if (query) {
           queryCache.remove(query)
         }
