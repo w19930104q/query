@@ -245,6 +245,7 @@ interface ContinueAction {
 interface SetStateAction<TData, TError> {
   type: 'setState'
   state: Partial<QueryState<TData, TError>>
+  silent?: boolean
 }
 
 /**
@@ -409,9 +410,11 @@ export class Query<
    * by persistence and broadcast plugins to restore a state snapshot, and by devtools to let a
    * user manually trigger a loading/error state or edit the cached data.
    * @param state - The partial state to merge into the query's state.
+   * @param options - Set `silent` to `true` to suppress cache notifications, preventing
+   * plugins (persistence, broadcast) from reacting to this state change.
    */
-  setState(state: Partial<QueryState<TData, TError>>): void {
-    this.#dispatch({ type: 'setState', state })
+  setState(state: Partial<QueryState<TData, TError>>, options?: { silent?: boolean }): void {
+    this.#dispatch({ type: 'setState', state, silent: options?.silent })
   }
 
   /**
@@ -1040,7 +1043,9 @@ export class Query<
         observer.onQueryUpdate()
       })
 
-      this.#cache.notify({ query: this, type: 'updated', action })
+      if (!('silent' in action) || !action.silent) {
+        this.#cache.notify({ query: this, type: 'updated', action })
+      }
     })
   }
 }

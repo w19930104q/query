@@ -296,6 +296,7 @@ describe('query', () => {
       >().toEqualTypeOf<{
         type: 'setState'
         state: Partial<QueryState<{ value: string }, CustomError>>
+        silent?: boolean
       }>()
     })
 

@@ -139,7 +139,16 @@ export async function persistQueryClientRestore({
         if (expired || busted) {
           return persister.removeClient()
         } else {
-          hydrate(queryClient, persistedClient.clientState, hydrateOptions)
+          // Filter out queries whose own data is older than maxAge,
+          // even when the overall persisted client is not yet expired.
+          const now = Date.now()
+          const clientState = persistedClient.clientState
+          if (clientState.queries) {
+            clientState.queries = clientState.queries.filter(
+              (q) => now - q.state.dataUpdatedAt <= maxAge,
+            )
+          }
+          hydrate(queryClient, clientState, hydrateOptions)
         }
       } else {
         return persister.removeClient()

@@ -353,13 +353,21 @@ export function hydrate(
       if (query) {
         const hasNewerSyncData =
           syncData && dehydratedAt > query.state.dataUpdatedAt
+        // Use dataUpdateCount as a version guard: a query that has been
+        // fetched more times than the dehydrated state owns the fresher
+        // data and must not be overridden by an older persisted snapshot.
+        const hydrateIsNewer =
+          state.dataUpdateCount > query.state.dataUpdateCount &&
+          dehydratedAt > query.state.dataUpdatedAt
         if (
+          hydrateIsNewer ||
           state.dataUpdatedAt > query.state.dataUpdatedAt ||
           hasNewerSyncData
         ) {
           // Omit fetchStatus from dehydrated state so that query stays in its current fetchStatus
           const { fetchStatus: _ignored, ...serializedState } = state
-          query.setState({
+          query.setState(
+            {
             ...serializedState,
             data,
             // If the query was pending at the moment of dehydration, but resolved to have data
@@ -376,7 +384,9 @@ export function hydrate(
                   fetchStatus: 'idle' as const,
                 }),
               }),
-          })
+          },
+          { silent: true },
+        )
         }
       } else {
         // Restore query
