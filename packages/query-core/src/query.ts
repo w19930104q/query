@@ -297,6 +297,7 @@ export class Query<
   #revertState?: QueryState<TData, TError>
   #cache: QueryCache
   #client: QueryClient
+  #fetchVersion = 0
   #retryer?: Retryer<TData>
   #fetchPromise?: Promise<TData>
   observers: Array<QueryObserver<any, any, any, any, any>>
@@ -836,6 +837,8 @@ export class Query<
     // Store state in case the current fetch needs to be reverted
     this.#revertState = this.state
 
+    const fetchVersion = ++this.#fetchVersion
+
     // Set to fetching state if not already in it
     if (
       this.state.fetchStatus === 'idle' ||
@@ -877,6 +880,11 @@ export class Query<
     const fetchPromise = (async () => {
       try {
         const data = await retryer.promise
+
+        if (this.#fetchVersion !== fetchVersion) {
+          return data
+        }
+
         // this is more of a runtime guard
         if (data === undefined) {
           if (process.env.NODE_ENV !== 'production') {
@@ -916,6 +924,11 @@ export class Query<
             return this.state.data
           }
         }
+
+        if (this.#fetchVersion !== fetchVersion) {
+          throw error
+        }
+
         this.#dispatch({
           type: 'error',
           error: error as TError,
